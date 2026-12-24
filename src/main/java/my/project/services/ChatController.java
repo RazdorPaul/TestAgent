@@ -4,14 +4,17 @@ import javafx.application.Platform;
 import javafx.geometry.Insets;
 import javafx.scene.control.*;
 import javafx.scene.layout.*;
-import javafx.collections.FXCollections;
 import javafx.scene.control.ScrollPane;
+import lombok.Getter;
+import lombok.extern.slf4j.Slf4j;
 
 import java.util.ArrayList;
 import java.util.List;
 
+@Slf4j
 public class ChatController {
 
+    @Getter
     private final BorderPane root;
     private final VBox messagesContainer;  // Вместо ListView
     private final ScrollPane scrollPane;   // Добавляем ScrollPane
@@ -19,6 +22,7 @@ public class ChatController {
     private final Button sendButton;
     private final Button stopButton;
     private final List<Message> history = new ArrayList<>(); // Храним всю переписку
+    @Getter
     private final LlmService llmService;
     private boolean isGenerating = false;
     private Label currentAiLabel;
@@ -30,7 +34,7 @@ public class ChatController {
         try {
             llmService.initialize();
         } catch (Exception e) {
-            showError("Не удалось загрузить модель: " + e.getMessage());
+            log.error("Не удалось загрузить модель: {}", e.getMessage());
         }
 
         // Создаем контейнер для сообщений (VBox)
@@ -95,7 +99,7 @@ public class ChatController {
         messagesContainer.getChildren().add(aiBubble);
 
         // 3. Запоминаем ссылку на Label внутри этого пузыря
-        currentAiLabel = (Label) aiBubble.getChildren().get(0);
+        currentAiLabel = (Label) aiBubble.getChildren().getFirst();
         scrollToBottom();
 
         // 4. Формируем промпт из ВСЕЙ истории переписки
@@ -116,23 +120,24 @@ public class ChatController {
                     sendButton.setDisable(false);
                     sendButton.setText("Отправить");
                     stopButton.setDisable(true);
+                    // СОХРАНЯЕМ ответ ИИ в историю, если он не пустой
+                    if (currentAiLabel != null && !currentAiLabel.getText().isEmpty()) {
+                        history.add(new Message(currentAiLabel.getText(), false));
+                    }
+
+                    // Если ответ был пустым (пользователь нажал Стоп сразу), удаляем пустой пузырь
+                    if (currentAiLabel != null && currentAiLabel.getText().isEmpty()) {
+                        messagesContainer.getChildren().removeLast();
+                    }
                     currentAiLabel = null; // Очищаем ссылку после завершения
                 })
         );
     }
 
     private void handleStop() {
+        // Просто устанавливаем флаг отмены
+        // Поток генерации сам завершится и разблокирует UI через onComplete
         llmService.cancelGeneration();
-        isGenerating = false;
-        sendButton.setDisable(false);
-        sendButton.setText("Отправить");
-        stopButton.setDisable(true);
-
-        // Если ответ ИИ был пустым, удаляем пустой "пузырь"
-        if (currentAiLabel != null && currentAiLabel.getText().isEmpty()) {
-            messagesContainer.getChildren().remove(messagesContainer.getChildren().size() - 1);
-        }
-        currentAiLabel = null;
     }
 
     // Создаем пузырь сообщения
@@ -166,10 +171,7 @@ public class ChatController {
     }
 
     private void scrollToBottom() {
-        Platform.runLater(() -> {
-            double contentHeight = messagesContainer.getHeight();
-            scrollPane.setVvalue(1.0);
-        });
+        Platform.runLater(() -> scrollPane.setVvalue(1.0));
     }
 
     private String buildPromptFromHistory() {
@@ -194,14 +196,6 @@ public class ChatController {
     private void showError(String msg) {
         Alert alert = new Alert(Alert.AlertType.ERROR, msg);
         alert.showAndWait();
-    }
-
-    public BorderPane getRoot() {
-        return root;
-    }
-
-    public LlmService getService() {
-        return llmService;
     }
 
     public record Message(String content, boolean isUser) {}

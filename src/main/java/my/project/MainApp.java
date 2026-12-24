@@ -8,6 +8,9 @@ import my.project.services.ChatController;
 import java.io.InputStream;
 import java.util.Properties;
 
+import lombok.extern.slf4j.Slf4j;
+
+@Slf4j
 public class MainApp extends Application {
 
     // Метод для чтения пути из config.properties
@@ -19,7 +22,7 @@ public class MainApp extends Application {
                 return props.getProperty("model.path", "models/model.gguf");
             }
         } catch (Exception e) {
-            System.err.println("Не удалось загрузить config.properties: " + e.getMessage());
+            log.error("Не удалось загрузить config.properties", e);
         }
         return "models/model.gguf"; // Запасной вариант, если файл не найден
     }
@@ -38,13 +41,20 @@ public class MainApp extends Application {
 
         // Обработка закрытия окна для освобождения памяти модели
         primaryStage.setOnCloseRequest(e -> {
-            controller.getService().shutdown();
+            controller.getLlmService().shutdown();
         });
 
         primaryStage.show();
     }
 
     public static void main(String[] args) {
+        // Перехватываем все необработанные исключения
+        Thread.setDefaultUncaughtExceptionHandler((thread, throwable) -> {
+            // Используем SLF4J напрямую, так как @Slf4j не работает в static контексте
+            org.slf4j.LoggerFactory.getLogger(MainApp.class)
+                    .error("Критическая ошибка в потоке {}", thread.getName(), throwable);
+            System.err.println("Произошла критическая ошибка. Подробности в logs/application.log");
+        });
         launch(args);
     }
 }

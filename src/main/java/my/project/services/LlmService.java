@@ -4,10 +4,12 @@ import de.kherud.llama.InferenceParameters;
 import de.kherud.llama.LlamaModel;
 import de.kherud.llama.LlamaOutput;
 import de.kherud.llama.ModelParameters;
+import lombok.extern.slf4j.Slf4j;
 
 import java.io.File;
 import java.util.function.Consumer;
 
+@Slf4j
 public class LlmService {
 
     private LlamaModel model;
@@ -24,13 +26,13 @@ public class LlmService {
             throw new RuntimeException("Модель не найдена: " + modelPath);
         }
 
-        System.out.println("Загрузка модели...");
+        log.info("Загрузка модели из: {}", modelPath);
         ModelParameters modelParams = new ModelParameters()
                 .setModel(modelPath)
                 .setGpuLayers(0);
 
         this.model = new LlamaModel(modelParams);
-        System.out.println("Модель готова.");
+        log.info("Модель eспешно загружена.");
     }
 
     public void generateAsync(String prompt, Consumer<String> onTokenUpdate, Runnable onComplete) {
@@ -51,7 +53,7 @@ public class LlmService {
                 StringBuilder fullResponse = new StringBuilder();
                 for (LlamaOutput output : model.generate(infParams)) {
                     if (isCancelled) {
-                        System.out.println("Генерация отменена пользователем.");
+                        log.info("Генерация отменена пользователем.");
                         break; // Прерываем цикл, если нажали "Стоп"
                     }
                     String token = output.text;
@@ -61,8 +63,7 @@ public class LlmService {
                 }
 
             } catch (Exception e) {
-                System.err.println("=== ОШИБКА ГЕНЕРАЦИИ ===");
-                e.printStackTrace();
+                log.error("=== ОШИБКА ГЕНЕРАЦИИ ===");
                 onTokenUpdate.accept("Ошибка генерации: " + e.getMessage());
             } finally {
                 onComplete.run();
