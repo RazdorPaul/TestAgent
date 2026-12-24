@@ -41,3 +41,13 @@ bin/
 
 ### Mac OS ###
 .DS_Store
+
+# Логи приложения
+# Конфигурационные файлы и секреты
+config.properties
+*.properties
+.env
+.env.*
+application-local.*
+logs/
+*.log
