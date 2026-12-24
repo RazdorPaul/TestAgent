@@ -17,6 +17,15 @@ dependencies {
     testImplementation(platform("org.junit:junit-bom:5.10.0"))
     testImplementation("org.junit.jupiter:junit-jupiter")
     testRuntimeOnly("org.junit.platform:junit-platform-launcher")
+    // Mockito для моков
+    testImplementation("org.mockito:mockito-core:5.8.0")
+    testImplementation("org.mockito:mockito-junit-jupiter:5.8.0")
+
+    // Monocle для headless JavaFX в тестах
+    testImplementation("org.openjfx:javafx-base:21.0.2")
+    testImplementation("org.openjfx:javafx-graphics:21.0.2")
+    testImplementation("org.openjfx:javafx-controls:21.0.2")
+    testRuntimeOnly("org.testfx:openjfx-monocle:jdk-12.0.1+2")
 
     implementation("de.kherud:llama:4.2.0")
 
@@ -65,7 +74,7 @@ tasks.jacocoTestCoverageVerification {
     violationRules {
         rule {
             limit {
-                minimum = "0.0".toBigDecimal()  // Минимум 70% покрытия
+                minimum = "0.2".toBigDecimal()  // Минимум 70% покрытия
             }
         }
     }

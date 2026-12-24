@@ -26,24 +26,22 @@ public class ChatController {
     private final LlmService llmService;
     private boolean isGenerating = false;
     private Label currentAiLabel;
-
+    // Параметры "умной памяти"
+    private static final int RECENT_WINDOW_SIZE = 15;      // Сколько последних сообщений держать целиком
+    private static final int SUMMARIZE_TRIGGER = 20;       // После скольких сообщений делать резюме
+    private String conversationSummary = "";               // Сжатое резюме старой части диалога
+    private boolean isSummarizing = false;                 // Флаг, чтобы не запустить суммаризацию дважды
+    private int messagesSinceLastSummary = 0;              // Счётчик: сколько сообщений прошло с последнего резюме
 
     public ChatController(String modelPath) {
         this.llmService = new LlmService(modelPath);
 
-        try {
-            llmService.initialize();
-        } catch (Exception e) {
-            log.error("Не удалось загрузить модель: {}", e.getMessage());
-        }
-
-        // Создаем контейнер для сообщений (VBox)
+        // Создаём UI сразу, не дожидаясь загрузки модели
         messagesContainer = new VBox(10);
         messagesContainer.setPadding(new Insets(10));
         messagesContainer.setStyle("-fx-background-color: #f4f4f9;");
         messagesContainer.setFillWidth(true);
 
-        // Оборачиваем в ScrollPane
         scrollPane = new ScrollPane(messagesContainer);
         scrollPane.setStyle("-fx-background-color: transparent;");
         scrollPane.setFitToWidth(true);
@@ -53,15 +51,17 @@ public class ChatController {
         inputField = new TextField();
         inputField.setPromptText("Спросите что-нибудь...");
         inputField.setPrefHeight(40);
+        inputField.setDisable(true); // Блокируем ввод до загрузки модели
 
         sendButton = new Button("Отправить");
         sendButton.setPrefWidth(100);
         sendButton.setStyle("-fx-background-color: #10a37f; -fx-text-fill: white;");
+        sendButton.setDisable(true); // Блокируем кнопку до загрузки
 
         stopButton = new Button("Стоп");
         stopButton.setPrefWidth(80);
         stopButton.setStyle("-fx-background-color: #ff4444; -fx-text-fill: white;");
-        stopButton.setDisable(true); // По умолчанию неактивна
+        stopButton.setDisable(true);
         stopButton.setOnAction(e -> handleStop());
 
         sendButton.setOnAction(e -> handleSend());
@@ -72,8 +72,104 @@ public class ChatController {
         inputBox.setStyle("-fx-background-color: white; -fx-border-color: #ddd; -fx-border-width: 1 0 0 0;");
 
         root = new BorderPane();
-        root.setCenter(scrollPane);  // Используем ScrollPane вместо ListView
+        root.setCenter(scrollPane);
         root.setBottom(inputBox);
+
+        // Добавляем индикатор загрузки
+        Label loadingLabel = new Label("Загрузка модели...");
+        loadingLabel.setStyle("-fx-font-size: 16px; -fx-text-fill: #666;");
+        messagesContainer.getChildren().add(loadingLabel);
+
+        // Загружаем модель в отдельном потоке
+        new Thread(() -> {
+            try {
+                llmService.initialize();
+                Platform.runLater(() -> {
+                    // Убираем индикатор загрузки
+                    messagesContainer.getChildren().remove(loadingLabel);
+                    // Разблокируем UI
+                    inputField.setDisable(false);
+                    sendButton.setDisable(false);
+                    inputField.requestFocus();
+                    log.info("Модель загружена, UI разблокирован");
+                });
+            } catch (Exception e) {
+                Platform.runLater(() -> {
+                    loadingLabel.setText("Ошибка загрузки модели: " + e.getMessage());
+                    loadingLabel.setStyle("-fx-font-size: 16px; -fx-text-fill: red;");
+                    log.error("Не удалось загрузить модель", e);
+                });
+            }
+        }).start();
+    }
+
+    // Package-private конструктор для тестов (позволяет подменить LlmService)
+    ChatController(LlmService llmService) {
+        this.llmService = llmService;
+
+        // Создаём UI сразу, не дожидаясь загрузки модели
+        messagesContainer = new VBox(10);
+        messagesContainer.setPadding(new Insets(10));
+        messagesContainer.setStyle("-fx-background-color: #f4f4f9;");
+        messagesContainer.setFillWidth(true);
+
+        scrollPane = new ScrollPane(messagesContainer);
+        scrollPane.setStyle("-fx-background-color: transparent;");
+        scrollPane.setFitToWidth(true);
+        scrollPane.setVbarPolicy(ScrollPane.ScrollBarPolicy.ALWAYS);
+        scrollPane.setHbarPolicy(ScrollPane.ScrollBarPolicy.NEVER);
+
+        inputField = new TextField();
+        inputField.setPromptText("Спросите что-нибудь...");
+        inputField.setPrefHeight(40);
+        inputField.setDisable(true);
+
+        sendButton = new Button("Отправить");
+        sendButton.setPrefWidth(100);
+        sendButton.setStyle("-fx-background-color: #10a37f; -fx-text-fill: white;");
+        sendButton.setDisable(true);
+
+        stopButton = new Button("Стоп");
+        stopButton.setPrefWidth(80);
+        stopButton.setStyle("-fx-background-color: #ff4444; -fx-text-fill: white;");
+        stopButton.setDisable(true);
+        stopButton.setOnAction(e -> handleStop());
+
+        sendButton.setOnAction(e -> handleSend());
+        inputField.setOnAction(e -> handleSend());
+
+        HBox inputBox = new HBox(10, inputField, sendButton, stopButton);
+        inputBox.setPadding(new Insets(10));
+        inputBox.setStyle("-fx-background-color: white; -fx-border-color: #ddd; -fx-border-width: 1 0 0 0;");
+
+        root = new BorderPane();
+        root.setCenter(scrollPane);
+        root.setBottom(inputBox);
+
+        // Индикатор загрузки
+        Label loadingLabel = new Label("Загрузка модели...");
+        loadingLabel.setStyle("-fx-font-size: 16px; -fx-text-fill: #666;");
+        messagesContainer.getChildren().add(loadingLabel);
+
+        // Загружаем модель в отдельном потоке
+        new Thread(() -> {
+            try {
+                llmService.initialize();
+                Platform.runLater(() -> {
+                    messagesContainer.getChildren().remove(loadingLabel);
+                    inputField.setDisable(false);
+                    sendButton.setDisable(false);
+                    inputField.requestFocus();
+                    log.info("Модель загружена, UI разблокирован");
+                });
+            } catch (Exception e) {
+                Platform.runLater(() -> {
+                    loadingLabel.setText("Ошибка загрузки модели: " + e.getMessage());
+                    loadingLabel.setStyle("-fx-font-size: 16px; -fx-text-fill: red;");
+                    log.error("Не удалось загрузить модель", e);
+                });
+            }
+        }).start();
     }
 
     private void handleSend() {
@@ -84,6 +180,7 @@ public class ChatController {
         // 1. Сохраняем сообщение пользователя в историю и показываем на экране
         Message userMessage = new Message(text, true);
         history.add(userMessage);
+        messagesSinceLastSummary++; // Увеличиваем счётчик
         messagesContainer.getChildren().add(createMessageBubble(userMessage));
         inputField.clear();
         scrollToBottom();
@@ -120,16 +217,22 @@ public class ChatController {
                     sendButton.setDisable(false);
                     sendButton.setText("Отправить");
                     stopButton.setDisable(true);
-                    // СОХРАНЯЕМ ответ ИИ в историю, если он не пустой
-                    if (currentAiLabel != null && !currentAiLabel.getText().isEmpty()) {
-                        history.add(new Message(currentAiLabel.getText(), false));
-                    }
+                    if (currentAiLabel != null) {
+                        String responseText = currentAiLabel.getText();
 
-                    // Если ответ был пустым (пользователь нажал Стоп сразу), удаляем пустой пузырь
-                    if (currentAiLabel != null && currentAiLabel.getText().isEmpty()) {
-                        messagesContainer.getChildren().removeLast();
+                        // Сохраняем в историю ТОЛЬКО если это нормальный ответ, а не ошибка
+                        if (!responseText.isEmpty() && !responseText.startsWith("Ошибка генерации")) {
+                            history.add(new Message(responseText, false));
+                        }
+
+                        // Если ответ пустой — удаляем пузырь
+                        if (responseText.isEmpty()) {
+                            messagesContainer.getChildren().removeLast();
+                        }
                     }
                     currentAiLabel = null; // Очищаем ссылку после завершения
+                    // Проверяем, не пора ли сжать старую часть истории
+                    checkAndSummarizeIfNeeded();
                 })
         );
     }
@@ -176,26 +279,83 @@ public class ChatController {
 
     private String buildPromptFromHistory() {
         StringBuilder prompt = new StringBuilder();
-        // Системная инструкция (всегда в начале)
-        prompt.append("<|im_start|>system\nТы полезный ИИ-ассистент. Давай полные ответы на русском языке.<|im_end|>\n");
 
-        // Добавляем все сообщения из истории по очереди
-        for (Message msg : history) {
-            if (msg.isUser()) {
-                prompt.append("<|im_start|>user\n").append(msg.content()).append("<|im_end|>\n");
-            } else {
-                prompt.append("<|im_start|>assistant\n").append(msg.content()).append("<|im_end|>\n");
-            }
+        // 1. Системная инструкция + резюме (если есть)
+        prompt.append("<|im_start|>system\n");
+        prompt.append("Ты полезный ИИ-ассистент. Давай полные ответы на русском языке.\n");
+        if (!conversationSummary.isEmpty()) {
+            prompt.append("\nКОНТЕКСТ ПРЕДЫДУЩЕГО ДИАЛОГА (краткое резюме):\n");
+            prompt.append(conversationSummary);
+        }
+        prompt.append("<|im_end|>\n");
+
+        // 2. Только ПОСЛЕДНИЕ RECENT_WINDOW_SIZE сообщений из истории
+        int startIndex = Math.max(0, history.size() - RECENT_WINDOW_SIZE);
+        for (int i = startIndex; i < history.size(); i++) {
+            Message msg = history.get(i);
+            String role = msg.isUser() ? "user" : "assistant";
+            prompt.append("<|im_start|>").append(role).append("\n")
+                    .append(msg.content())
+                    .append("<|im_end|>\n");
         }
 
-        // Финальная подсказка для ИИ, что сейчас его очередь отвечать
+        // 3. Подсказка, что сейчас очередь ИИ
         prompt.append("<|im_start|>assistant\n");
         return prompt.toString();
     }
 
-    private void showError(String msg) {
-        Alert alert = new Alert(Alert.AlertType.ERROR, msg);
-        alert.showAndWait();
+    /**
+     * Проверяет, нужно ли сжать старую часть истории в резюме.
+     * Запускается асинхронно, чтобы не блокировать UI.
+     */
+    private void checkAndSummarizeIfNeeded() {
+        // Срабатывает только если накопилось достаточно сообщений с прошлого раза
+        if (messagesSinceLastSummary >= SUMMARIZE_TRIGGER && !isSummarizing) {
+            isSummarizing = true;
+
+            // Берём для сжатия всё, кроме последних RECENT_WINDOW_SIZE сообщений
+            int safeWindow = Math.min(history.size(), RECENT_WINDOW_SIZE);
+            List<Message> toSummarize = new ArrayList<>(history.subList(0, history.size() - safeWindow));
+
+            String summarizePrompt = buildSummarizePrompt(toSummarize);
+
+            new Thread(() -> {
+                String summary = llmService.generateSync(summarizePrompt);
+                Platform.runLater(() -> {
+                    conversationSummary = summary;
+                    messagesSinceLastSummary = 0; // СБРАСЫВАЕМ счётчик, чтобы не зациклить
+                    isSummarizing = false;
+                    log.info("Резюме диалога обновлено");
+                });
+            }).start();
+        }
+    }
+
+    /**
+     * Строит промпт, который просит модель сжать диалог в короткое резюме.
+     */
+    private String buildSummarizePrompt(List<Message> oldMessages) {
+        StringBuilder prompt = new StringBuilder();
+        prompt.append("<|im_start|>system\n");
+        prompt.append("Ты — помощник, который сжимает диалог в короткое резюме. ");
+        prompt.append("Сохраняй ключевые факты: имя пользователя, его предпочтения, ");
+        prompt.append("обсуждаемые темы, важные решения. Пиши кратко, 3-5 предложений, на русском языке.");
+        prompt.append("<|im_end|>\n");
+
+        // Если уже есть старое резюме — добавляем его, чтобы модель учла
+        if (!conversationSummary.isEmpty()) {
+            prompt.append("Предыдущее резюме: ").append(conversationSummary).append("\n\n");
+        }
+
+        prompt.append("Новые сообщения диалога:\n");
+        for (Message msg : oldMessages) {
+            String role = msg.isUser() ? "Пользователь" : "Ассистент";
+            prompt.append(role).append(": ").append(msg.content()).append("\n");
+        }
+
+        prompt.append("\nОбнови резюме, добавив новую информацию:");
+        prompt.append("<|im_start|>assistant\n");
+        return prompt.toString();
     }
 
     public record Message(String content, boolean isUser) {}
