@@ -2,14 +2,13 @@ package my.project.services;
 
 import javafx.application.Platform;
 import javafx.geometry.Insets;
-import javafx.geometry.Pos;
 import javafx.scene.control.*;
 import javafx.scene.layout.*;
 import javafx.collections.FXCollections;
-import javafx.collections.ObservableList;
 import javafx.scene.control.ScrollPane;
 
 import java.util.ArrayList;
+import java.util.List;
 
 public class ChatController {
 
@@ -18,13 +17,14 @@ public class ChatController {
     private final ScrollPane scrollPane;   // Добавляем ScrollPane
     private final TextField inputField;
     private final Button sendButton;
-    private final ObservableList<Message> messages;
-
+    private final Button stopButton;
+    private final List<Message> history = new ArrayList<>(); // Храним всю переписку
     private final LlmService llmService;
     private boolean isGenerating = false;
+    private Label currentAiLabel;
+
 
     public ChatController(String modelPath) {
-        this.messages = FXCollections.observableArrayList(new ArrayList<>());
         this.llmService = new LlmService(modelPath);
 
         try {
@@ -54,10 +54,16 @@ public class ChatController {
         sendButton.setPrefWidth(100);
         sendButton.setStyle("-fx-background-color: #10a37f; -fx-text-fill: white;");
 
+        stopButton = new Button("Стоп");
+        stopButton.setPrefWidth(80);
+        stopButton.setStyle("-fx-background-color: #ff4444; -fx-text-fill: white;");
+        stopButton.setDisable(true); // По умолчанию неактивна
+        stopButton.setOnAction(e -> handleStop());
+
         sendButton.setOnAction(e -> handleSend());
         inputField.setOnAction(e -> handleSend());
 
-        HBox inputBox = new HBox(10, inputField, sendButton);
+        HBox inputBox = new HBox(10, inputField, sendButton, stopButton);
         inputBox.setPadding(new Insets(10));
         inputBox.setStyle("-fx-background-color: white; -fx-border-color: #ddd; -fx-border-width: 1 0 0 0;");
 
@@ -68,13 +74,12 @@ public class ChatController {
 
     private void handleSend() {
         if (isGenerating) return;
-
         String text = inputField.getText().trim();
         if (text.isEmpty()) return;
 
-        // Добавляем сообщение пользователя
+        // 1. Сохраняем сообщение пользователя в историю и показываем на экране
         Message userMessage = new Message(text, true);
-        messages.add(userMessage);
+        history.add(userMessage);
         messagesContainer.getChildren().add(createMessageBubble(userMessage));
         inputField.clear();
         scrollToBottom();
@@ -82,31 +87,52 @@ public class ChatController {
         isGenerating = true;
         sendButton.setDisable(true);
         sendButton.setText("Генерация...");
+        stopButton.setDisable(false);
+        llmService.resetCancelFlag();
 
-        String prompt = buildPrompt(text);
+        // 2. Создаем пустой "пузырь" для ответа ИИ
+        VBox aiBubble = createMessageBubble(new Message("", false));
+        messagesContainer.getChildren().add(aiBubble);
 
+        // 3. Запоминаем ссылку на Label внутри этого пузыря
+        currentAiLabel = (Label) aiBubble.getChildren().get(0);
+        scrollToBottom();
+
+        // 4. Формируем промпт из ВСЕЙ истории переписки
+        String prompt = buildPromptFromHistory();
+
+        // 5. Запускаем генерацию
         llmService.generateAsync(
                 prompt,
                 (partialText) -> Platform.runLater(() -> {
-                    // Обновляем последнее сообщение (AI)
-                    Message aiMessage = new Message(partialText, false);
-
-                    // Удаляем старое AI сообщение если есть
-                    if (messages.size() > 0 && !messages.get(messages.size() - 1).isUser()) {
-                        messages.remove(messages.size() - 1);
-                        messagesContainer.getChildren().remove(messagesContainer.getChildren().size() - 1);
+                    // Просто обновляем текст в существующем Label! Никаких удалений.
+                    if (currentAiLabel != null) {
+                        currentAiLabel.setText(partialText);
+                        scrollToBottom();
                     }
-
-                    messages.add(aiMessage);
-                    messagesContainer.getChildren().add(createMessageBubble(aiMessage));
-                    scrollToBottom();
                 }),
                 () -> Platform.runLater(() -> {
                     isGenerating = false;
                     sendButton.setDisable(false);
                     sendButton.setText("Отправить");
+                    stopButton.setDisable(true);
+                    currentAiLabel = null; // Очищаем ссылку после завершения
                 })
         );
+    }
+
+    private void handleStop() {
+        llmService.cancelGeneration();
+        isGenerating = false;
+        sendButton.setDisable(false);
+        sendButton.setText("Отправить");
+        stopButton.setDisable(true);
+
+        // Если ответ ИИ был пустым, удаляем пустой "пузырь"
+        if (currentAiLabel != null && currentAiLabel.getText().isEmpty()) {
+            messagesContainer.getChildren().remove(messagesContainer.getChildren().size() - 1);
+        }
+        currentAiLabel = null;
     }
 
     // Создаем пузырь сообщения
@@ -146,10 +172,23 @@ public class ChatController {
         });
     }
 
-    private String buildPrompt(String userText) {
-        return "<|im_start|>system\nТы полезный ИИ-ассистент. Давай полные ответы на русском языке.<|im_end|>\n" +
-                "<|im_start|>user\n" + userText + "<|im_end|>\n" +
-                "<|im_start|>assistant\n";
+    private String buildPromptFromHistory() {
+        StringBuilder prompt = new StringBuilder();
+        // Системная инструкция (всегда в начале)
+        prompt.append("<|im_start|>system\nТы полезный ИИ-ассистент. Давай полные ответы на русском языке.<|im_end|>\n");
+
+        // Добавляем все сообщения из истории по очереди
+        for (Message msg : history) {
+            if (msg.isUser()) {
+                prompt.append("<|im_start|>user\n").append(msg.content()).append("<|im_end|>\n");
+            } else {
+                prompt.append("<|im_start|>assistant\n").append(msg.content()).append("<|im_end|>\n");
+            }
+        }
+
+        // Финальная подсказка для ИИ, что сейчас его очередь отвечать
+        prompt.append("<|im_start|>assistant\n");
+        return prompt.toString();
     }
 
     private void showError(String msg) {

@@ -5,20 +5,33 @@ import javafx.scene.Scene;
 import javafx.stage.Stage;
 import my.project.services.ChatController;
 
+import java.io.InputStream;
+import java.util.Properties;
+
 public class MainApp extends Application {
 
-    // Путь из вашего TestAgent
-    private static final String MODEL_PATH = "/home/kaiser15/models/qwen2.5-1.5b-instruct-q4_0.gguf";
+    // Метод для чтения пути из config.properties
+    private String getModelPath() {
+        Properties props = new Properties();
+        try (InputStream is = getClass().getResourceAsStream("/config.properties")) {
+            if (is != null) {
+                props.load(is);
+                return props.getProperty("model.path", "models/model.gguf");
+            }
+        } catch (Exception e) {
+            System.err.println("Не удалось загрузить config.properties: " + e.getMessage());
+        }
+        return "models/model.gguf"; // Запасной вариант, если файл не найден
+    }
 
     @Override
     public void start(Stage primaryStage) {
         // Создаем контроллер, который сразу загрузит модель
-        ChatController controller = new ChatController(MODEL_PATH);
+        ChatController controller = new ChatController(getModelPath());
 
         Scene scene = new Scene(controller.getRoot(), 900, 700);
 
-        // Темная тема для стиля "как у AI" (опционально)
-        // scene.getStylesheets().add(getClass().getResource("/dark-theme.css").toExternalForm());
+        //scene.getStylesheets().add(getClass().getResource("/dark-theme.css").toExternalForm());
 
         primaryStage.setTitle("Local Qwen Chat");
         primaryStage.setScene(scene);

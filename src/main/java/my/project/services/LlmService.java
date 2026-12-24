@@ -12,6 +12,7 @@ public class LlmService {
 
     private LlamaModel model;
     private final String modelPath;
+    private volatile boolean isCancelled = false; // Флаг для остановки генерации
 
     public LlmService(String modelPath) {
         this.modelPath = modelPath;
@@ -48,11 +49,13 @@ public class LlmService {
                         .setCachePrompt(true);
 
                 StringBuilder fullResponse = new StringBuilder();
-                int tokenCount = 0;
                 for (LlamaOutput output : model.generate(infParams)) {
+                    if (isCancelled) {
+                        System.out.println("Генерация отменена пользователем.");
+                        break; // Прерываем цикл, если нажали "Стоп"
+                    }
                     String token = output.text;
                     fullResponse.append(token);
-                    tokenCount++;
                     // Отправляем обновление в UI
                     onTokenUpdate.accept(fullResponse.toString());
                 }
@@ -65,6 +68,14 @@ public class LlmService {
                 onComplete.run();
             }
         }).start();
+    }
+
+    public void cancelGeneration() {
+        this.isCancelled = true;
+    }
+
+    public void resetCancelFlag() {
+        this.isCancelled = false;
     }
 
     public void shutdown() {
