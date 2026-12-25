@@ -49,6 +49,7 @@ class LlamaCppClientTest {
                         GenerationParams.defaults(),
                         t -> {},
                         () -> {},
+                        () -> {},
                         e -> {})
         );
         assertEquals("Модель не инициализирована", ex.getMessage());

@@ -62,13 +62,27 @@ public class LlamaCppClient implements LlmClient {
         return result.toString().trim();
     }
 
+    /**
+     * {@inheritDoc}
+     * Задача выполняется в том же однопоточном executor, что и генерация.
+     * Гарантирует последовательное выполнение всех задач инференса.
+     */
+    @Override
+    public void submitInferenceTask(Runnable task) {
+        inferenceExecutor.submit(task);
+    }
+
     @Override
     public void generateStream(String prompt, GenerationParams params,
-                               Consumer<String> onToken, Runnable onComplete, Consumer<String> onError) {
+                               Consumer<String> onToken, Runnable onComplete,
+                               Runnable onCancelled, Consumer<String> onError) {
         if (model == null) {
             throw new IllegalStateException("Модель не инициализирована");
         }
         inferenceExecutor.submit(() -> {
+            // Сбрасываем флаг отмены ВНУТРИ executor — перед началом работы.
+            // Это исключает гонку: предыдущая задача уже завершилась, новая только начинается.
+            isCancelled = false;
             try {
                 InferenceParameters infParams = new InferenceParameters(prompt)
                         .setTemperature(params.temperature())
@@ -79,15 +93,23 @@ public class LlamaCppClient implements LlmClient {
                         .setCachePrompt(params.cachePrompt());
 
                 StringBuilder fullResponse = new StringBuilder();
+                boolean wasCancelled = false;
                 for (LlamaOutput output : model.generate(infParams)) {
                     if (isCancelled) {
                         log.info("Генерация отменена пользователем.");
+                        wasCancelled = true;
                         break;
                     }
                     fullResponse.append(output.text);
                     onToken.accept(fullResponse.toString());
                 }
-                onComplete.run();
+
+                // Различаем отмену и успешное завершение
+                if (wasCancelled) {
+                    onCancelled.run();
+                } else {
+                    onComplete.run();
+                }
             } catch (Exception e) {
                 log.error("Ошибка генерации", e);
                 onError.accept("Ошибка генерации: " + e.getMessage());

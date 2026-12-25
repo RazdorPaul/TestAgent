@@ -128,6 +128,24 @@ class ChatPresenterTest {
     }
 
     @Test
+    void agentCallback_onCancelled_shouldCompleteEmptyBubbleAndResetLoading() {
+        // Настраиваем мок: при вызове processInput сразу вызываем callback.onCancelled
+        doAnswer(invocation -> {
+            AgentCallback callback = invocation.getArgument(1);
+            callback.onCancelled();
+            return null;
+        }).when(mockAgent).processInput(anyString(), any());
+
+        capturedListener.onUserInput("Вопрос");
+
+        // Пустой ответ → view.completeAiBubble("")
+        verify(mockView).completeAiBubble("");
+        verify(mockView).setLoadingState(false);
+        // onError НЕ должен вызываться
+        verify(mockView, never()).showError(anyString());
+    }
+
+    @Test
     void initializeModel_shouldCallLlmClientInitialize() throws InterruptedException {
         // Запускаем инициализацию
         presenter.initializeModel();

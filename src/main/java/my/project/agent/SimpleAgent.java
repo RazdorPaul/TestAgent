@@ -69,9 +69,6 @@ public class SimpleAgent implements Agent {
         // 1. Сохраняем сообщение пользователя в историю
         session.addUserMessage(userInput);
 
-        // 2. Сбрасываем флаг отмены (важно, если предыдущая генерация была отменена)
-        llmClient.resetCancel();
-
         // 3. Строим промпт из истории (с учётом окна и резюме)
         String prompt = session.buildPrompt();
 
@@ -79,7 +76,7 @@ public class SimpleAgent implements Agent {
         // generateStream передаёт накапливающийся текст, поэтому последний = финальный
         final String[] lastText = {""};
 
-        // 5. Запускаем стриминг-генерацию
+        // 3. Запускаем стриминг-генерацию (resetCancel вызывается внутри executor)
         llmClient.generateStream(
                 prompt,
                 config.generationParams(),
@@ -109,6 +106,11 @@ public class SimpleAgent implements Agent {
                         log.error("Ошибка в onComplete", e);
                         callback.onError("Ошибка обработки ответа: " + e.getMessage());
                     }
+                },
+                // onCancelled: вызывается при отмене пользователем — НЕ сохраняем частичный ответ
+                () -> {
+                    log.info("Генерация отменена пользователем");
+                    callback.onCancelled();
                 },
                 // onError: вызывается при ошибке генерации — НЕ сохраняем в историю
                 (errorMessage) -> {

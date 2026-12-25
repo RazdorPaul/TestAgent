@@ -80,23 +80,29 @@ public class ChatSession {
         if (messagesSinceLastSummary >= SUMMARIZE_TRIGGER && !isSummarizing) {
             isSummarizing = true;
             int safeWindow = Math.min(history.size(), RECENT_WINDOW_SIZE);
-            List<Message> toSummarize = new ArrayList<>(history.subList(0, history.size() - safeWindow));
+            int removeCount = history.size() - safeWindow;
+            // Копируем сообщения для суммаризации — они будут удалены из истории после успеха
+            List<Message> toSummarize = new java.util.ArrayList<>(history.subList(0, removeCount));
             String summarizePrompt = buildSummarizePrompt(toSummarize);
 
-            new Thread(() -> {
+            // Отправляем суммаризацию в тот же executor, что и генерацию.
+            // Это гарантирует, что суммаризация не запустится параллельно с основной генерацией —
+            // llama.cpp не потокобезопасен, одновременный вызов приведёт к UB/крашу.
+            llmClient.submitInferenceTask(() -> {
                 try {
-                    String summary = llmClient.generate(summarizePrompt,
-                            GenerationParams.forSummarization());
+                    String summary = llmClient.generate(summarizePrompt, GenerationParams.forSummarization());
                     conversationSummary = summary;
+                    // Обрезаем историю: удаляем сообщения, которые уже ушли в резюме
+                    history.subList(0, removeCount).clear();
                     messagesSinceLastSummary = 0;
-                    log.info("Резюме диалога обновлено");
+                    log.info("Резюме диалога обновлено, история обрезана на {} сообщений", removeCount);
                 } catch (Exception e) {
                     log.error("Ошибка суммаризации диалога", e);
                 } finally {
                     // Гарантированно сбрасываем флаг, даже если произошло исключение
                     isSummarizing = false;
                 }
-            }).start();
+            });
         }
     }
 

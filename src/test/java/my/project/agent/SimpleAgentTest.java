@@ -29,6 +29,13 @@ class SimpleAgentTest {
 
     @BeforeEach
     void setUp() {
+        // submitInferenceTask выполняет задачу синхронно — нужно для тестов суммаризации
+        lenient().doAnswer(invocation -> {
+            Runnable task = invocation.getArgument(0);
+            task.run();
+            return null;
+        }).when(mockLlmClient).submitInferenceTask(any(Runnable.class));
+
         session = new ChatSession(mockLlmClient);
         config = AppConfig.defaults();
         agent = new SimpleAgent(mockLlmClient, session, config);
@@ -36,7 +43,7 @@ class SimpleAgentTest {
 
     @Test
     void processInput_shouldAddUserMessageToHistory() {
-        doNothing().when(mockLlmClient).generateStream(anyString(), any(), any(), any(), any());
+        doNothing().when(mockLlmClient).generateStream(anyString(), any(), any(), any(), any(), any());
 
         AgentCallback callback = mock(AgentCallback.class);
         agent.processInput("Привет", callback);
@@ -48,7 +55,7 @@ class SimpleAgentTest {
 
     @Test
     void processInput_shouldCallGenerateStreamWithPrompt() {
-        doNothing().when(mockLlmClient).generateStream(anyString(), any(), any(), any(), any());
+        doNothing().when(mockLlmClient).generateStream(anyString(), any(), any(), any(), any(), any());
 
         AgentCallback callback = mock(AgentCallback.class);
         agent.processInput("Привет", callback);
@@ -59,9 +66,7 @@ class SimpleAgentTest {
         verify(mockLlmClient).generateStream(
                 promptCaptor.capture(),
                 paramsCaptor.capture(),
-                any(),
-                any(),
-                any()
+                any(), any(), any(), any()
         );
 
         String prompt = promptCaptor.getValue();
@@ -71,13 +76,14 @@ class SimpleAgentTest {
     }
 
     @Test
-    void processInput_shouldResetCancelFlag() {
-        doNothing().when(mockLlmClient).generateStream(anyString(), any(), any(), any(), any());
+    void processInput_shouldNotCallResetCancel() {
+        // resetCancel теперь вызывается внутри executor в LlamaCppClient
+        doNothing().when(mockLlmClient).generateStream(anyString(), any(), any(), any(), any(), any());
 
         AgentCallback callback = mock(AgentCallback.class);
         agent.processInput("Тест", callback);
 
-        verify(mockLlmClient).resetCancel();
+        verify(mockLlmClient, never()).resetCancel();
     }
 
     @Test
@@ -88,7 +94,7 @@ class SimpleAgentTest {
             onToken.accept("При вет");
             onToken.accept("Привет!");
             return null;
-        }).when(mockLlmClient).generateStream(anyString(), any(), any(), any(), any());
+        }).when(mockLlmClient).generateStream(anyString(), any(), any(), any(), any(), any());
 
         AgentCallback callback = mock(AgentCallback.class);
         agent.processInput("Скажи привет", callback);
@@ -108,7 +114,7 @@ class SimpleAgentTest {
             onToken.accept("Ответ модели");
             onComplete.run();
             return null;
-        }).when(mockLlmClient).generateStream(anyString(), any(), any(), any(), any());
+        }).when(mockLlmClient).generateStream(anyString(), any(), any(), any(), any(), any());
 
         AgentCallback callback = mock(AgentCallback.class);
         agent.processInput("Вопрос", callback);
@@ -124,7 +130,7 @@ class SimpleAgentTest {
             onToken.accept("Здравствуйте");
             onComplete.run();
             return null;
-        }).when(mockLlmClient).generateStream(anyString(), any(), any(), any(), any());
+        }).when(mockLlmClient).generateStream(anyString(), any(), any(), any(), any(), any());
 
         AgentCallback callback = mock(AgentCallback.class);
         agent.processInput("Привет", callback);
@@ -140,7 +146,7 @@ class SimpleAgentTest {
             Runnable onComplete = invocation.getArgument(3);
             onComplete.run();
             return null;
-        }).when(mockLlmClient).generateStream(anyString(), any(), any(), any(), any());
+        }).when(mockLlmClient).generateStream(anyString(), any(), any(), any(), any(), any());
 
         AgentCallback callback = mock(AgentCallback.class);
         agent.processInput("Вопрос", callback);
@@ -149,21 +155,38 @@ class SimpleAgentTest {
     }
 
     @Test
-    void processInput_shouldCallOnError_whenGenerationFails() {
-        // Имитируем ошибку генерации
+    void processInput_shouldCallOnCancelled_whenGenerationCancelled() {
+        // Имитируем отмену генерации
         doAnswer(invocation -> {
-            Consumer<String> onError = invocation.getArgument(4);
-            onError.accept("Ошибка генерации: timeout");
+            Runnable onCancelled = invocation.getArgument(4);
+            onCancelled.run();
             return null;
-        }).when(mockLlmClient).generateStream(anyString(), any(), any(), any(), any());
+        }).when(mockLlmClient).generateStream(anyString(), any(), any(), any(), any(), any());
 
         AgentCallback callback = mock(AgentCallback.class);
         agent.processInput("Вопрос", callback);
 
-        // Проверяем, что onError был вызван
-        verify(callback).onError("Ошибка генерации: timeout");
+        // Проверяем, что onCancelled был вызван
+        verify(callback).onCancelled();
+        // onComplete НЕ должен быть вызван
+        verify(callback, never()).onComplete(anyString());
 
-        // В истории должно быть только 1 сообщение (пользователь) — ошибка НЕ сохраняется в историю!
+        // В истории только 1 сообщение (пользователь) — частичный ответ НЕ сохранён
+        assertEquals(1, session.getHistory().size());
+    }
+
+    @Test
+    void processInput_shouldCallOnError_whenGenerationFails() {
+        doAnswer(invocation -> {
+            Consumer<String> onError = invocation.getArgument(5);
+            onError.accept("Ошибка генерации: timeout");
+            return null;
+        }).when(mockLlmClient).generateStream(anyString(), any(), any(), any(), any(), any());
+
+        AgentCallback callback = mock(AgentCallback.class);
+        agent.processInput("Вопрос", callback);
+
+        verify(callback).onError("Ошибка генерации: timeout");
         assertEquals(1, session.getHistory().size());
     }
 
@@ -189,12 +212,12 @@ class SimpleAgentTest {
             onToken.accept("Ответ");
             onComplete.run();
             return null;
-        }).when(mockLlmClient).generateStream(anyString(), any(), any(), any(), any());
+        }).when(mockLlmClient).generateStream(anyString(), any(), any(), any(), any(), any());
 
         AgentCallback callback = mock(AgentCallback.class);
         agent.processInput("Финальное сообщение", callback);
 
-        verify(mockLlmClient, timeout(1000).atLeastOnce())
-                .generate(anyString(), eq(GenerationParams.forSummarization()));
+        verify(mockLlmClient).submitInferenceTask(any(Runnable.class));
+        verify(mockLlmClient).generate(anyString(), eq(GenerationParams.forSummarization()));
     }
 }

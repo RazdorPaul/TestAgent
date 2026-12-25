@@ -25,14 +25,25 @@ public interface LlmClient {
      * @param prompt       промпт для модели
      * @param params       параметры генерации
      * @param onToken      вызывается при каждом новом токене (накапливающийся текст)
-     * @param onComplete   вызывается по успешному завершении генерации
+     * @param onComplete   вызывается по успешному завершению генерации
+     * @param onCancelled  вызывается, если генерация была отменена пользователем (вместо onComplete)
      * @param onError      вызывается при ошибке генерации (вместо onComplete)
      */
-    void generateStream(String prompt,
-                        GenerationParams params,
-                        Consumer<String> onToken,
-                        Runnable onComplete,
-                        Consumer<String> onError);
+    void generateStream(String prompt, GenerationParams params,
+                        Consumer<String> onToken, Runnable onComplete,
+                        Runnable onCancelled, Consumer<String> onError);
+
+    /**
+     * Отправить задачу в очередь инференса.
+     * Используется для безопасного выполнения любых задач, связанных с моделью
+     * (генерация, суммаризация и т.д.). Гарантирует, что задачи выполняются
+     * последовательно, без конфликтов за нативные ресурсы llama.cpp.
+     *
+     * @param task задача для выполнения
+     */
+    void submitInferenceTask(Runnable task);
+
+    void close();
 
     /**
      * Отмена текущей генерации.
@@ -43,9 +54,4 @@ public interface LlmClient {
      * Сброс флага отмены перед новой генерацией.
      */
     void resetCancel();
-
-    /**
-     * Освобождение ресурсов (закрытие модели).
-     */
-    void close();
 }

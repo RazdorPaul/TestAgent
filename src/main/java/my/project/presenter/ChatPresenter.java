@@ -159,6 +159,15 @@ public class ChatPresenter {
             }
 
             @Override
+            public void onCancelled() {
+                uiExecutor.accept(() -> {
+                    // Пустой ответ → view удалит пузырь (см. ChatController.completeAiBubble)
+                    view.completeAiBubble("");
+                    view.setLoadingState(false);
+                });
+            }
+
+            @Override
             public void onError(String message) {
                 uiExecutor.accept(() -> {
                     view.showError(message);

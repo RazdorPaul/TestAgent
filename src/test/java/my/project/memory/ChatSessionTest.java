@@ -8,9 +8,6 @@ import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 
-import java.util.concurrent.CountDownLatch;
-import java.util.concurrent.TimeUnit;
-
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
@@ -27,6 +24,13 @@ class ChatSessionTest {
 
     @BeforeEach
     void setUp() {
+        // lenient() — Mockito не будет ругаться, если stubbing не используется в конкретном тесте
+        lenient().doAnswer(invocation -> {
+            Runnable task = invocation.getArgument(0);
+            task.run();
+            return null;
+        }).when(mockLlmClient).submitInferenceTask(any(Runnable.class));
+
         session = new ChatSession(mockLlmClient);
     }
 
@@ -108,15 +112,14 @@ class ChatSessionTest {
             session.addUserMessage("Сообщение " + i);
         }
         session.checkAndSummarizeIfNeeded();
-        Thread.sleep(100);
 
-        verify(mockLlmClient, never()).generate(anyString(), any(GenerationParams.class));
+        verify(mockLlmClient, never()).submitInferenceTask(any(Runnable.class));
         assertEquals("", session.getConversationSummary());
-        assertFalse(session.isSummarizing()); // Проверка, что флаг не застрял
+        assertFalse(session.isSummarizing());
     }
 
     @Test
-    void checkAndSummarizeIfNeeded_shouldTriggerAtThreshold() throws InterruptedException {
+    void checkAndSummarizeIfNeeded_shouldTriggerAtThreshold() {
         when(mockLlmClient.generate(anyString(), eq(GenerationParams.forSummarization())))
                 .thenReturn("Краткое резюме диалога");
 
@@ -125,17 +128,14 @@ class ChatSessionTest {
         }
         session.checkAndSummarizeIfNeeded();
 
-        verify(mockLlmClient, timeout(2000).times(1))
-                .generate(anyString(), eq(GenerationParams.forSummarization()));
-
-        Thread.sleep(200);
+        verify(mockLlmClient).submitInferenceTask(any(Runnable.class));
+        verify(mockLlmClient).generate(anyString(), eq(GenerationParams.forSummarization()));
         assertEquals("Краткое резюме диалога", session.getConversationSummary());
-        assertFalse(session.isSummarizing()); // Флаг должен быть сброшен
+        assertFalse(session.isSummarizing());
     }
 
     @Test
-    void checkAndSummarizeIfNeeded_shouldResetFlagOnException() throws InterruptedException {
-        // Имитируем ошибку в потоке суммаризации
+    void checkAndSummarizeIfNeeded_shouldResetFlagOnException() {
         when(mockLlmClient.generate(anyString(), eq(GenerationParams.forSummarization())))
                 .thenThrow(new RuntimeException("Сбой модели"));
 
@@ -144,38 +144,64 @@ class ChatSessionTest {
         }
         session.checkAndSummarizeIfNeeded();
 
-        // Ждём выполнения фонового потока
-        Thread.sleep(300);
-
         // Флаг должен быть сброшен в блоке finally, несмотря на исключение
         assertFalse(session.isSummarizing());
     }
 
     @Test
-    void checkAndSummarizeIfNeeded_shouldNotTriggerConcurrently() throws InterruptedException {
-        CountDownLatch insideGenerate = new CountDownLatch(1);
-        when(mockLlmClient.generate(anyString(), eq(GenerationParams.forSummarization()))).thenAnswer(invocation -> {
-            insideGenerate.countDown();
-            Thread.sleep(500); // Имитируем долгую генерацию
-            return "Резюме";
-        });
+    void checkAndSummarizeIfNeeded_shouldNotTriggerWhenAlreadySummarizing() {
+        // Устанавливаем isSummarizing = true через рефлексию
+        try {
+            var field = ChatSession.class.getDeclaredField("isSummarizing");
+            field.setAccessible(true);
+            field.set(session, true);
+        } catch (Exception e) {
+            fail("Не удалось установить isSummarizing: " + e.getMessage());
+        }
+
+        for (int i = 0; i < 20; i++) {
+            session.addUserMessage("Сообщение " + i);
+        }
+        session.checkAndSummarizeIfNeeded();
+
+        // submitInferenceTask НЕ должен быть вызван
+        verify(mockLlmClient, never()).submitInferenceTask(any(Runnable.class));
+    }
+
+    @Test
+    void checkAndSummarizeIfNeeded_shouldTrimHistoryAfterSuccess() {
+        when(mockLlmClient.generate(anyString(), eq(GenerationParams.forSummarization())))
+                .thenReturn("Резюме");
+
+        // Добавляем 20 сообщений
+        for (int i = 0; i < 20; i++) {
+            session.addUserMessage("Сообщение " + i);
+        }
+        assertEquals(20, session.getHistory().size());
+
+        session.checkAndSummarizeIfNeeded();
+
+        // После суммаризации: осталось только RECENT_WINDOW_SIZE (15) сообщений
+        assertEquals(ChatSession.RECENT_WINDOW_SIZE, session.getHistory().size());
+        // Первые 5 удалены, остались сообщения 5..19
+        assertEquals("Сообщение 5", session.getHistory().get(0).content());
+        assertEquals("Сообщение 19", session.getHistory().get(14).content());
+        assertEquals("Резюме", session.getConversationSummary());
+    }
+
+    @Test
+    void checkAndSummarizeIfNeeded_shouldNotTrimHistoryOnError() {
+        when(mockLlmClient.generate(anyString(), eq(GenerationParams.forSummarization())))
+                .thenThrow(new RuntimeException("Сбой"));
 
         for (int i = 0; i < 20; i++) {
             session.addUserMessage("Сообщение " + i);
         }
 
-        // Первый вызов запускает суммаризацию
-        session.checkAndSummarizeIfNeeded();
-        assertTrue(insideGenerate.await(2, TimeUnit.SECONDS));
-
-        // Добавляем ещё сообщений и вызываем снова
-        for (int i = 0; i < 20; i++) {
-            session.addUserMessage("Сообщение " + (20 + i));
-        }
         session.checkAndSummarizeIfNeeded();
 
-        // generate должен быть вызван только 1 раз, так как isSummarizing = true
-        verify(mockLlmClient, timeout(2000).times(1))
-                .generate(anyString(), eq(GenerationParams.forSummarization()));
+        // При ошибке история НЕ обрезается — все 20 сообщений остаются
+        assertEquals(20, session.getHistory().size());
+        assertEquals("", session.getConversationSummary());
     }
 }
