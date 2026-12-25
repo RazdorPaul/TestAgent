@@ -8,7 +8,6 @@ import my.project.model.LlmClient;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
-import java.util.concurrent.CopyOnWriteArrayList;
 
 @Slf4j
 public class ChatSession {
@@ -21,7 +20,8 @@ public class ChatSession {
      * чтение из фонового потока (суммаризация) и UI-потока (buildPrompt).
      * CopyOnWriteArrayList оптимизирован для частого чтения и редкой записи.
      */
-    private final List<Message> history = new CopyOnWriteArrayList<>();
+    private final List<Message> history = Collections.synchronizedList(new ArrayList<>());
+
     @Getter
     private String conversationSummary = "";
 
@@ -64,9 +64,13 @@ public class ChatSession {
         }
         prompt.append("<|im_end|>\n");
 
-        int startIndex = Math.max(0, history.size() - RECENT_WINDOW_SIZE);
-        for (int i = startIndex; i < history.size(); i++) {
-            Message msg = history.get(i);
+        int startIndex;
+        List<Message> historySnapshot;
+        synchronized (history) {
+            startIndex = Math.max(0, history.size() - RECENT_WINDOW_SIZE);
+            historySnapshot = new ArrayList<>(history.subList(startIndex, history.size()));
+        }
+        for (Message msg : historySnapshot) {
             String role = msg.isUser() ? "user" : "assistant";
             prompt.append("<|im_start|>").append(role).append("\n")
                     .append(msg.content())
@@ -79,10 +83,15 @@ public class ChatSession {
     public void checkAndSummarizeIfNeeded() {
         if (messagesSinceLastSummary >= SUMMARIZE_TRIGGER && !isSummarizing) {
             isSummarizing = true;
-            int safeWindow = Math.min(history.size(), RECENT_WINDOW_SIZE);
-            int removeCount = history.size() - safeWindow;
-            // Копируем сообщения для суммаризации — они будут удалены из истории после успеха
-            List<Message> toSummarize = new java.util.ArrayList<>(history.subList(0, removeCount));
+            int safeWindow;
+            int removeCount;
+            List<Message> toSummarize;
+            synchronized (history) {
+                safeWindow = Math.min(history.size(), RECENT_WINDOW_SIZE);
+                removeCount = history.size() - safeWindow;
+                // Копируем сообщения для суммаризации — они будут удалены из истории после успеха
+                toSummarize = new ArrayList<>(history.subList(0, removeCount));
+            }
             String summarizePrompt = buildSummarizePrompt(toSummarize);
 
             // Отправляем суммаризацию в тот же executor, что и генерацию.
@@ -93,7 +102,9 @@ public class ChatSession {
                     String summary = llmClient.generate(summarizePrompt, GenerationParams.forSummarization());
                     conversationSummary = summary;
                     // Обрезаем историю: удаляем сообщения, которые уже ушли в резюме
-                    history.subList(0, removeCount).clear();
+                    synchronized (history) {
+                        history.subList(0, removeCount).clear();
+                    }
                     messagesSinceLastSummary = 0;
                     log.info("Резюме диалога обновлено, история обрезана на {} сообщений", removeCount);
                 } catch (Exception e) {
