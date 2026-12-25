@@ -45,7 +45,11 @@ class LlamaCppClientTest {
     void generateStream_shouldThrow_whenModelNotInitialized() {
         IllegalStateException ex = assertThrows(
                 IllegalStateException.class,
-                () -> client.generateStream("test", GenerationParams.defaults(), t -> {}, () -> {})
+                () -> client.generateStream("test",
+                        GenerationParams.defaults(),
+                        t -> {},
+                        () -> {},
+                        e -> {})
         );
         assertEquals("Модель не инициализирована", ex.getMessage());
     }

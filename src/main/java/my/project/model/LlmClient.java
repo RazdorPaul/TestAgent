@@ -25,10 +25,14 @@ public interface LlmClient {
      * @param prompt       промпт для модели
      * @param params       параметры генерации
      * @param onToken      вызывается при каждом новом токене (накапливающийся текст)
-     * @param onComplete   вызывается по завершении генерации
+     * @param onComplete   вызывается по успешному завершении генерации
+     * @param onError      вызывается при ошибке генерации (вместо onComplete)
      */
-    void generateStream(String prompt, GenerationParams params,
-                        Consumer<String> onToken, Runnable onComplete);
+    void generateStream(String prompt,
+                        GenerationParams params,
+                        Consumer<String> onToken,
+                        Runnable onComplete,
+                        Consumer<String> onError);
 
     /**
      * Отмена текущей генерации.

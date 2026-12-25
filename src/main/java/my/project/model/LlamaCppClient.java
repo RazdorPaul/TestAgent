@@ -16,6 +16,14 @@ public class LlamaCppClient implements LlmClient {
     private final String modelPath;
     private volatile boolean isCancelled = false;
 
+    /**
+     * Однопоточный executor для инференса.
+     * Гарантирует, что два вызова generateStream не выполнятся параллельно —
+     * llama.cpp не потокобезопасен, одновременный вызов приведёт к UB/крашу.
+     */
+    private final java.util.concurrent.ExecutorService inferenceExecutor =
+            java.util.concurrent.Executors.newSingleThreadExecutor();
+
     public LlamaCppClient(String modelPath) {
         this.modelPath = modelPath;
     }
@@ -55,14 +63,12 @@ public class LlamaCppClient implements LlmClient {
     }
 
     @Override
-    public void generateStream(String prompt,
-                               GenerationParams params,
-                               Consumer<String> onToken,
-                               Runnable onComplete) {
+    public void generateStream(String prompt, GenerationParams params,
+                               Consumer<String> onToken, Runnable onComplete, Consumer<String> onError) {
         if (model == null) {
             throw new IllegalStateException("Модель не инициализирована");
         }
-        new Thread(() -> {
+        inferenceExecutor.submit(() -> {
             try {
                 InferenceParameters infParams = new InferenceParameters(prompt)
                         .setTemperature(params.temperature())
@@ -81,13 +87,12 @@ public class LlamaCppClient implements LlmClient {
                     fullResponse.append(output.text);
                     onToken.accept(fullResponse.toString());
                 }
+                onComplete.run();
             } catch (Exception e) {
                 log.error("Ошибка генерации", e);
-                onToken.accept("Ошибка генерации: " + e.getMessage());
-            } finally {
-                onComplete.run();
+                onError.accept("Ошибка генерации: " + e.getMessage());
             }
-        }).start();
+        });
     }
 
     @Override
@@ -102,6 +107,17 @@ public class LlamaCppClient implements LlmClient {
 
     @Override
     public void close() {
+        // Завершаем executor — ждём завершения текущей генерации (не более 5 секунд)
+        inferenceExecutor.shutdown();
+        try {
+            if (!inferenceExecutor.awaitTermination(5, java.util.concurrent.TimeUnit.SECONDS)) {
+                inferenceExecutor.shutdownNow();
+            }
+        } catch (InterruptedException e) {
+            inferenceExecutor.shutdownNow();
+            Thread.currentThread().interrupt();
+        }
+
         if (model != null) {
             model.close();
         }

@@ -8,6 +8,7 @@ import my.project.model.LlmClient;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
+import java.util.concurrent.CopyOnWriteArrayList;
 
 @Slf4j
 public class ChatSession {
@@ -15,11 +16,26 @@ public class ChatSession {
     public static final int RECENT_WINDOW_SIZE = 15;
     public static final int SUMMARIZE_TRIGGER = 20;
 
-    private final List<Message> history = new ArrayList<>();
+    /**
+     * История диалога. Потокобезопасная коллекция — запись происходит из UI-потока,
+     * чтение из фонового потока (суммаризация) и UI-потока (buildPrompt).
+     * CopyOnWriteArrayList оптимизирован для частого чтения и редкой записи.
+     */
+    private final List<Message> history = new CopyOnWriteArrayList<>();
     @Getter
     private String conversationSummary = "";
-    private boolean isSummarizing = false;
-    private int messagesSinceLastSummary = 0;
+
+    /**
+     * Флаг активной суммаризации. Volatile — читается из UI-потока и фонового потока суммаризации.
+     * Предотвращает повторный запуск суммаризации, пока предыдущая не завершена.
+     */
+    private volatile boolean isSummarizing = false;
+
+    /**
+     * Счётчик сообщений с момента последней суммаризации. Volatile — инкрементируется из UI-потока,
+     * сбрасывается из фонового потока суммаризации.
+     */
+    private volatile int messagesSinceLastSummary = 0;;
     private final LlmClient llmClient;
 
     public ChatSession(LlmClient llmClient) {
@@ -32,7 +48,7 @@ public class ChatSession {
     }
 
     public void addAssistantMessage(String content) {
-        if (content == null || content.isEmpty() || content.startsWith("Ошибка генерации")) {
+        if (content == null || content.isEmpty()) {
             return;
         }
         history.add(new Message(content, false));
@@ -68,12 +84,18 @@ public class ChatSession {
             String summarizePrompt = buildSummarizePrompt(toSummarize);
 
             new Thread(() -> {
-                String summary = llmClient.generate(summarizePrompt,
-                        GenerationParams.forSummarization());
-                conversationSummary = summary;
-                messagesSinceLastSummary = 0;
-                isSummarizing = false;
-                log.info("Резюме диалога обновлено");
+                try {
+                    String summary = llmClient.generate(summarizePrompt,
+                            GenerationParams.forSummarization());
+                    conversationSummary = summary;
+                    messagesSinceLastSummary = 0;
+                    log.info("Резюме диалога обновлено");
+                } catch (Exception e) {
+                    log.error("Ошибка суммаризации диалога", e);
+                } finally {
+                    // Гарантированно сбрасываем флаг, даже если произошло исключение
+                    isSummarizing = false;
+                }
             }).start();
         }
     }
@@ -100,9 +122,22 @@ public class ChatSession {
         return prompt.toString();
     }
 
-    // Геттер для тестов
+    /**
+     * Возвращает неизменяемое представление истории диалога.
+     * Защита от случайной модификации истории извне.
+     *
+     * @return список сообщений (нельзя добавить/удалить элементы)
+     */
     public List<Message> getHistory() {
         return Collections.unmodifiableList(history);
+    }
+
+    /**
+     * Геттер для флага суммаризации.
+     * Нужен для тестирования, чтобы убедиться, что флаг корректно сбрасывается после завершения или ошибки.
+     */
+    public boolean isSummarizing() {
+        return isSummarizing;
     }
 
     public record Message(String content, boolean isUser) {}

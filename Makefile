@@ -22,7 +22,7 @@ run:
 
 ## test: Запустить тесты
 test:
-	$(GRADLE) test
+	$(GRADLE) test jacocoTestReport
 
 ## check: Полная проверка (тесты + покрытие JaCoCo)
 check:

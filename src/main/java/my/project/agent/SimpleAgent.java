@@ -92,12 +92,12 @@ public class SimpleAgent implements Agent {
                         log.error("Ошибка в callback.onToken", e);
                     }
                 },
-                // onComplete: вызывается по завершении генерации
+                // onComplete: вызывается по успешному завершении генерации
                 () -> {
                     try {
                         String finalResponse = lastText[0];
 
-                        // Сохраняем ответ в историю (addAssistantMessage сам отфильтрует ошибки и пустые)
+                        // Сохраняем ответ в историю
                         session.addAssistantMessage(finalResponse);
 
                         // Проверяем, не пора ли сжать старую часть истории
@@ -109,6 +109,11 @@ public class SimpleAgent implements Agent {
                         log.error("Ошибка в onComplete", e);
                         callback.onError("Ошибка обработки ответа: " + e.getMessage());
                     }
+                },
+                // onError: вызывается при ошибке генерации — НЕ сохраняем в историю
+                (errorMessage) -> {
+                    log.error("Ошибка генерации: {}", errorMessage);
+                    callback.onError(errorMessage);
                 }
         );
     }
