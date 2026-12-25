@@ -1,0 +1,109 @@
+package my.project.memory;
+
+import lombok.Getter;
+import lombok.extern.slf4j.Slf4j;
+import my.project.model.GenerationParams;
+import my.project.model.LlmClient;
+
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.List;
+
+@Slf4j
+public class ChatSession {
+
+    public static final int RECENT_WINDOW_SIZE = 15;
+    public static final int SUMMARIZE_TRIGGER = 20;
+
+    private final List<Message> history = new ArrayList<>();
+    @Getter
+    private String conversationSummary = "";
+    private boolean isSummarizing = false;
+    private int messagesSinceLastSummary = 0;
+    private final LlmClient llmClient;
+
+    public ChatSession(LlmClient llmClient) {
+        this.llmClient = llmClient;
+    }
+
+    public void addUserMessage(String content) {
+        history.add(new Message(content, true));
+        messagesSinceLastSummary++;
+    }
+
+    public void addAssistantMessage(String content) {
+        if (content == null || content.isEmpty() || content.startsWith("Ошибка генерации")) {
+            return;
+        }
+        history.add(new Message(content, false));
+    }
+
+    public String buildPrompt() {
+        StringBuilder prompt = new StringBuilder();
+        prompt.append("<|im_start|>system\n");
+        prompt.append("Ты полезный ИИ-ассистент. Давай полные ответы на русском языке.\n");
+        if (!conversationSummary.isEmpty()) {
+            prompt.append("\nКОНТЕКСТ ПРЕДЫДУЩЕГО ДИАЛОГА (краткое резюме):\n");
+            prompt.append(conversationSummary);
+        }
+        prompt.append("<|im_end|>\n");
+
+        int startIndex = Math.max(0, history.size() - RECENT_WINDOW_SIZE);
+        for (int i = startIndex; i < history.size(); i++) {
+            Message msg = history.get(i);
+            String role = msg.isUser() ? "user" : "assistant";
+            prompt.append("<|im_start|>").append(role).append("\n")
+                    .append(msg.content())
+                    .append("<|im_end|>\n");
+        }
+        prompt.append("<|im_start|>assistant\n");
+        return prompt.toString();
+    }
+
+    public void checkAndSummarizeIfNeeded() {
+        if (messagesSinceLastSummary >= SUMMARIZE_TRIGGER && !isSummarizing) {
+            isSummarizing = true;
+            int safeWindow = Math.min(history.size(), RECENT_WINDOW_SIZE);
+            List<Message> toSummarize = new ArrayList<>(history.subList(0, history.size() - safeWindow));
+            String summarizePrompt = buildSummarizePrompt(toSummarize);
+
+            new Thread(() -> {
+                String summary = llmClient.generate(summarizePrompt,
+                        GenerationParams.forSummarization());
+                conversationSummary = summary;
+                messagesSinceLastSummary = 0;
+                isSummarizing = false;
+                log.info("Резюме диалога обновлено");
+            }).start();
+        }
+    }
+
+    private String buildSummarizePrompt(List<Message> oldMessages) {
+        StringBuilder prompt = new StringBuilder();
+        prompt.append("<|im_start|>system\n");
+        prompt.append("Ты — помощник, который сжимает диалог в короткое резюме. ");
+        prompt.append("Сохраняй ключевые факты: имя пользователя, его предпочтения, ");
+        prompt.append("обсуждаемые темы, важные решения. Пиши кратко, 3-5 предложений, на русском языке.");
+        prompt.append("<|im_end|>\n");
+
+        if (!conversationSummary.isEmpty()) {
+            prompt.append("Предыдущее резюме: ").append(conversationSummary).append("\n\n");
+        }
+
+        prompt.append("Новые сообщения диалога:\n");
+        for (Message msg : oldMessages) {
+            String role = msg.isUser() ? "Пользователь" : "Ассистент";
+            prompt.append(role).append(": ").append(msg.content()).append("\n");
+        }
+        prompt.append("\nОбнови резюме, добавив новую информацию:");
+        prompt.append("<|im_start|>assistant\n");
+        return prompt.toString();
+    }
+
+    // Геттер для тестов
+    public List<Message> getHistory() {
+        return Collections.unmodifiableList(history);
+    }
+
+    public record Message(String content, boolean isUser) {}
+}

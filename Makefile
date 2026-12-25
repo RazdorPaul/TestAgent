@@ -14,7 +14,7 @@ help:
 
 ## build: Собрать проект (без тестов)
 build:
-	$(GRADLE) build -x test
+	$(GRADLE) clean build -x test
 
 ## run: Запустить приложение
 run:

@@ -34,6 +34,10 @@ dependencies {
 
     implementation("org.slf4j:slf4j-api:2.0.9")
     implementation("ch.qos.logback:logback-classic:1.4.14")
+
+    // Jackson для JSON
+    implementation("com.fasterxml.jackson.core:jackson-databind:2.16.0")
+    implementation("com.fasterxml.jackson.datatype:jackson-datatype-jsr310:2.16.0")
 }
 
 tasks.test {
@@ -74,7 +78,7 @@ tasks.jacocoTestCoverageVerification {
     violationRules {
         rule {
             limit {
-                minimum = "0.2".toBigDecimal()  // Минимум 70% покрытия
+                minimum = "0.3".toBigDecimal()  // Минимум 70% покрытия
             }
         }
     }

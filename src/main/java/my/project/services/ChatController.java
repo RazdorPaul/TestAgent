@@ -7,356 +7,258 @@ import javafx.scene.layout.*;
 import javafx.scene.control.ScrollPane;
 import lombok.Getter;
 import lombok.extern.slf4j.Slf4j;
+import my.project.ui.ChatView;
 
-import java.util.ArrayList;
-import java.util.List;
-
+/**
+ * JavaFX-реализация интерфейса ChatView.
+ *
+ * Отвечает ТОЛЬКО за отображение:
+ * - Создание и обновление пузырей сообщений
+ * - Управление полем ввода и кнопками
+ * - Скролл к последнему сообщению
+ *
+ * НЕ знает про:
+ * - Agent, модель, память, историю
+ * - Логику диалога (промпты, суммаризация)
+ *
+ * Все методы вызываются из UI-потока (JavaFX Application Thread).
+ */
 @Slf4j
-public class ChatController {
+public class ChatController implements ChatView {
 
+    /** Корневой контейнер всего UI чата (BorderPane: центр — скролл, низ — поле ввода) */
     @Getter
     private final BorderPane root;
-    private final VBox messagesContainer;  // Вместо ListView
-    private final ScrollPane scrollPane;   // Добавляем ScrollPane
+
+    /** Контейнер для пузырей сообщений (вертикальный список внутри ScrollPane) */
+    private final VBox messagesContainer;
+
+    /** Скролл для контейнера сообщений — автоматически прокручивается вниз при новых сообщениях */
+    private final ScrollPane scrollPane;
+
+    /** Поле ввода текста пользователя — блокируется до загрузки модели и во время генерации */
     private final TextField inputField;
+
+    /** Кнопка "Отправить" — отправляет текущий текст из inputField через Listener */
     private final Button sendButton;
+
+    /** Кнопка "Стоп" — отменяет текущую генерацию через Listener.onStopRequested() */
     private final Button stopButton;
-    private final List<Message> history = new ArrayList<>(); // Храним всю переписку
-    @Getter
-    private final LlmService llmService;
-    private boolean isGenerating = false;
+
+    /**
+     * Слушатель событий UI. Реализуется ChatPresenter.
+     * Регистрируется через setListener() при инициализации Presenter'а.
+     */
+    private Listener listener;
+
+    /**
+     * Ссылка на Label текущего ответа ИИ.
+     * Нужна для стриминга: updateAiBubble() обновляет текст именно в этом Label.
+     * Обнуляется в completeAiBubble() после завершения генерации.
+     */
     private Label currentAiLabel;
-    // Параметры "умной памяти"
-    private static final int RECENT_WINDOW_SIZE = 15;      // Сколько последних сообщений держать целиком
-    private static final int SUMMARIZE_TRIGGER = 20;       // После скольких сообщений делать резюме
-    private String conversationSummary = "";               // Сжатое резюме старой части диалога
-    private boolean isSummarizing = false;                 // Флаг, чтобы не запустить суммаризацию дважды
-    private int messagesSinceLastSummary = 0;              // Счётчик: сколько сообщений прошло с последнего резюме
 
-    public ChatController(String modelPath) {
-        this.llmService = new LlmService(modelPath);
-
-        // Создаём UI сразу, не дожидаясь загрузки модели
+    /**
+     * Создаёт UI чата.
+     * Не загружает модель — это делает Presenter через initializeModel().
+     * При создании все элементы управления заблокированы (setDisable(true)).
+     */
+    public ChatController() {
+        // Контейнер для сообщений
         messagesContainer = new VBox(10);
         messagesContainer.setPadding(new Insets(10));
         messagesContainer.setStyle("-fx-background-color: #f4f4f9;");
         messagesContainer.setFillWidth(true);
 
+        // Скролл
         scrollPane = new ScrollPane(messagesContainer);
         scrollPane.setStyle("-fx-background-color: transparent;");
         scrollPane.setFitToWidth(true);
         scrollPane.setVbarPolicy(ScrollPane.ScrollBarPolicy.ALWAYS);
         scrollPane.setHbarPolicy(ScrollPane.ScrollBarPolicy.NEVER);
 
+        // Поле ввода
         inputField = new TextField();
         inputField.setPromptText("Спросите что-нибудь...");
         inputField.setPrefHeight(40);
-        inputField.setDisable(true); // Блокируем ввод до загрузки модели
+        inputField.setDisable(true); // Заблокировано до загрузки модели
 
+        // Кнопка "Отправить"
         sendButton = new Button("Отправить");
         sendButton.setPrefWidth(100);
         sendButton.setStyle("-fx-background-color: #10a37f; -fx-text-fill: white;");
-        sendButton.setDisable(true); // Блокируем кнопку до загрузки
+        sendButton.setDisable(true); // Заблокировано до загрузки модели
 
+        // Кнопка "Стоп"
         stopButton = new Button("Стоп");
         stopButton.setPrefWidth(80);
         stopButton.setStyle("-fx-background-color: #ff4444; -fx-text-fill: white;");
         stopButton.setDisable(true);
-        stopButton.setOnAction(e -> handleStop());
 
+        // Обработчики событий — делегируют Listener'у (Presenter'у)
+        stopButton.setOnAction(e -> {
+            if (listener != null) listener.onStopRequested();
+        });
         sendButton.setOnAction(e -> handleSend());
         inputField.setOnAction(e -> handleSend());
 
+        // Панель ввода (поле + кнопки)
         HBox inputBox = new HBox(10, inputField, sendButton, stopButton);
         inputBox.setPadding(new Insets(10));
         inputBox.setStyle("-fx-background-color: white; -fx-border-color: #ddd; -fx-border-width: 1 0 0 0;");
 
+        // Корневой контейнер
         root = new BorderPane();
         root.setCenter(scrollPane);
         root.setBottom(inputBox);
-
-        // Добавляем индикатор загрузки
-        Label loadingLabel = new Label("Загрузка модели...");
-        loadingLabel.setStyle("-fx-font-size: 16px; -fx-text-fill: #666;");
-        messagesContainer.getChildren().add(loadingLabel);
-
-        // Загружаем модель в отдельном потоке
-        new Thread(() -> {
-            try {
-                llmService.initialize();
-                Platform.runLater(() -> {
-                    // Убираем индикатор загрузки
-                    messagesContainer.getChildren().remove(loadingLabel);
-                    // Разблокируем UI
-                    inputField.setDisable(false);
-                    sendButton.setDisable(false);
-                    inputField.requestFocus();
-                    log.info("Модель загружена, UI разблокирован");
-                });
-            } catch (Exception e) {
-                Platform.runLater(() -> {
-                    loadingLabel.setText("Ошибка загрузки модели: " + e.getMessage());
-                    loadingLabel.setStyle("-fx-font-size: 16px; -fx-text-fill: red;");
-                    log.error("Не удалось загрузить модель", e);
-                });
-            }
-        }).start();
     }
 
-    // Package-private конструктор для тестов (позволяет подменить LlmService)
-    ChatController(LlmService llmService) {
-        this.llmService = llmService;
-
-        // Создаём UI сразу, не дожидаясь загрузки модели
-        messagesContainer = new VBox(10);
-        messagesContainer.setPadding(new Insets(10));
-        messagesContainer.setStyle("-fx-background-color: #f4f4f9;");
-        messagesContainer.setFillWidth(true);
-
-        scrollPane = new ScrollPane(messagesContainer);
-        scrollPane.setStyle("-fx-background-color: transparent;");
-        scrollPane.setFitToWidth(true);
-        scrollPane.setVbarPolicy(ScrollPane.ScrollBarPolicy.ALWAYS);
-        scrollPane.setHbarPolicy(ScrollPane.ScrollBarPolicy.NEVER);
-
-        inputField = new TextField();
-        inputField.setPromptText("Спросите что-нибудь...");
-        inputField.setPrefHeight(40);
-        inputField.setDisable(true);
-
-        sendButton = new Button("Отправить");
-        sendButton.setPrefWidth(100);
-        sendButton.setStyle("-fx-background-color: #10a37f; -fx-text-fill: white;");
-        sendButton.setDisable(true);
-
-        stopButton = new Button("Стоп");
-        stopButton.setPrefWidth(80);
-        stopButton.setStyle("-fx-background-color: #ff4444; -fx-text-fill: white;");
-        stopButton.setDisable(true);
-        stopButton.setOnAction(e -> handleStop());
-
-        sendButton.setOnAction(e -> handleSend());
-        inputField.setOnAction(e -> handleSend());
-
-        HBox inputBox = new HBox(10, inputField, sendButton, stopButton);
-        inputBox.setPadding(new Insets(10));
-        inputBox.setStyle("-fx-background-color: white; -fx-border-color: #ddd; -fx-border-width: 1 0 0 0;");
-
-        root = new BorderPane();
-        root.setCenter(scrollPane);
-        root.setBottom(inputBox);
-
-        // Индикатор загрузки
-        Label loadingLabel = new Label("Загрузка модели...");
-        loadingLabel.setStyle("-fx-font-size: 16px; -fx-text-fill: #666;");
-        messagesContainer.getChildren().add(loadingLabel);
-
-        // Загружаем модель в отдельном потоке
-        new Thread(() -> {
-            try {
-                llmService.initialize();
-                Platform.runLater(() -> {
-                    messagesContainer.getChildren().remove(loadingLabel);
-                    inputField.setDisable(false);
-                    sendButton.setDisable(false);
-                    inputField.requestFocus();
-                    log.info("Модель загружена, UI разблокирован");
-                });
-            } catch (Exception e) {
-                Platform.runLater(() -> {
-                    loadingLabel.setText("Ошибка загрузки модели: " + e.getMessage());
-                    loadingLabel.setStyle("-fx-font-size: 16px; -fx-text-fill: red;");
-                    log.error("Не удалось загрузить модель", e);
-                });
-            }
-        }).start();
-    }
-
+    /**
+     * Обработчик отправки сообщения.
+     * Вызывается при клике "Отправить" или нажатии Enter в поле ввода.
+     * Передаёт текст Listener'у (Presenter'у) и очищает поле ввода.
+     * Игнорирует пустой ввод.
+     */
     private void handleSend() {
-        if (isGenerating) return;
         String text = inputField.getText().trim();
         if (text.isEmpty()) return;
-
-        // 1. Сохраняем сообщение пользователя в историю и показываем на экране
-        Message userMessage = new Message(text, true);
-        history.add(userMessage);
-        messagesSinceLastSummary++; // Увеличиваем счётчик
-        messagesContainer.getChildren().add(createMessageBubble(userMessage));
-        inputField.clear();
-        scrollToBottom();
-
-        isGenerating = true;
-        sendButton.setDisable(true);
-        sendButton.setText("Генерация...");
-        stopButton.setDisable(false);
-        llmService.resetCancelFlag();
-
-        // 2. Создаем пустой "пузырь" для ответа ИИ
-        VBox aiBubble = createMessageBubble(new Message("", false));
-        messagesContainer.getChildren().add(aiBubble);
-
-        // 3. Запоминаем ссылку на Label внутри этого пузыря
-        currentAiLabel = (Label) aiBubble.getChildren().getFirst();
-        scrollToBottom();
-
-        // 4. Формируем промпт из ВСЕЙ истории переписки
-        String prompt = buildPromptFromHistory();
-
-        // 5. Запускаем генерацию
-        llmService.generateAsync(
-                prompt,
-                (partialText) -> Platform.runLater(() -> {
-                    // Просто обновляем текст в существующем Label! Никаких удалений.
-                    if (currentAiLabel != null) {
-                        currentAiLabel.setText(partialText);
-                        scrollToBottom();
-                    }
-                }),
-                () -> Platform.runLater(() -> {
-                    isGenerating = false;
-                    sendButton.setDisable(false);
-                    sendButton.setText("Отправить");
-                    stopButton.setDisable(true);
-                    if (currentAiLabel != null) {
-                        String responseText = currentAiLabel.getText();
-
-                        // Сохраняем в историю ТОЛЬКО если это нормальный ответ, а не ошибка
-                        if (!responseText.isEmpty() && !responseText.startsWith("Ошибка генерации")) {
-                            history.add(new Message(responseText, false));
-                        }
-
-                        // Если ответ пустой — удаляем пузырь
-                        if (responseText.isEmpty()) {
-                            messagesContainer.getChildren().removeLast();
-                        }
-                    }
-                    currentAiLabel = null; // Очищаем ссылку после завершения
-                    // Проверяем, не пора ли сжать старую часть истории
-                    checkAndSummarizeIfNeeded();
-                })
-        );
+        if (listener != null) {
+            listener.onUserInput(text);
+            inputField.clear();
+        }
     }
 
-    private void handleStop() {
-        // Просто устанавливаем флаг отмены
-        // Поток генерации сам завершится и разблокирует UI через onComplete
-        llmService.cancelGeneration();
+    /**
+     * {@inheritDoc}
+     * Создаёт новый пузырь пользователя и добавляет его в messagesContainer.
+     */
+    @Override
+    public void showUserMessage(String text) {
+        VBox bubble = createMessageBubble(text, true);
+        messagesContainer.getChildren().add(bubble);
+        scrollToBottom();
     }
 
-    // Создаем пузырь сообщения
-    private VBox createMessageBubble(Message message) {
+    /**
+     * {@inheritDoc}
+     * Создаёт пустой пузырь ИИ и сохраняет ссылку на его Label в currentAiLabel.
+     * Этот Label будет обновляться через updateAiBubble() во время стриминга.
+     */
+    @Override
+    public void prepareAiBubble() {
+        VBox bubble = createMessageBubble("", false);
+        messagesContainer.getChildren().add(bubble);
+        currentAiLabel = (Label) bubble.getChildren().getFirst();
+        scrollToBottom();
+    }
+
+    /**
+     * {@inheritDoc}
+     * Обновляет текст в currentAiLabel. Вызывается для каждого токена из Agent.
+     */
+    @Override
+    public void updateAiBubble(String accumulatedText) {
+        if (currentAiLabel != null) {
+            currentAiLabel.setText(accumulatedText);
+            scrollToBottom();
+        }
+    }
+
+    /**
+     * {@inheritDoc}
+     * Если ответ пустой — удаляет последний пузырь (пустой ответ не показываем).
+     * Обнуляет currentAiLabel.
+     */
+    @Override
+    public void completeAiBubble(String finalResponse) {
+        if (finalResponse == null || finalResponse.isEmpty()) {
+            if (!messagesContainer.getChildren().isEmpty()) {
+                messagesContainer.getChildren().removeLast();
+            }
+        }
+        currentAiLabel = null;
+    }
+
+    /**
+     * {@inheritDoc}
+     * loading=true: блокирует ввод, меняет текст кнопки на "Генерация...", активирует "Стоп".
+     * loading=false: разблокирует ввод, возвращает текст кнопки, деактивирует "Стоп".
+     */
+    @Override
+    public void setLoadingState(boolean loading) {
+        if (loading) {
+            sendButton.setDisable(true);
+            sendButton.setText("Генерация...");
+            stopButton.setDisable(false);
+        } else {
+            sendButton.setDisable(false);
+            sendButton.setText("Отправить");
+            stopButton.setDisable(true);
+            inputField.setDisable(false);
+            inputField.requestFocus();
+        }
+    }
+
+    /**
+     * {@inheritDoc}
+     * Показывает модальное окно с ошибкой (Alert.AlertType.ERROR).
+     */
+    @Override
+    public void showError(String message) {
+        Alert alert = new Alert(Alert.AlertType.ERROR);
+        alert.setTitle("Ошибка");
+        alert.setHeaderText(null);
+        alert.setContentText(message);
+        alert.showAndWait();
+    }
+
+    /**
+     * {@inheritDoc}
+     * Presenter вызывает этот метод при создании, чтобы получать события UI.
+     */
+    @Override
+    public void setListener(Listener listener) {
+        this.listener = listener;
+    }
+
+    /**
+     * Создаёт визуальный пузырь сообщения.
+     *
+     * @param text   текст сообщения
+     * @param isUser true — синий пузырь справа (пользователь),
+     *               false — серый пузырь слева (ИИ)
+     * @return VBox с Label внутри, готовый для добавления в messagesContainer
+     */
+    private VBox createMessageBubble(String text, boolean isUser) {
         VBox bubble = new VBox();
-        Label label = new Label(message.content());
+        Label label = new Label(text);
         label.setWrapText(true);
         label.setMaxWidth(Double.MAX_VALUE);
         label.setStyle("-fx-font-size: 14px;");
-
         bubble.getChildren().add(label);
         bubble.setPadding(new Insets(10, 15, 10, 15));
         bubble.setMaxWidth(700);
-        bubble.setStyle(message.isUser()
+        bubble.setStyle(isUser
                 ? "-fx-background-color: #0084ff; -fx-background-radius: 18; -fx-alignment: center-right;"
                 : "-fx-background-color: #f0f0f0; -fx-background-radius: 18; -fx-alignment: center-left;"
         );
-
-        if (message.isUser()) {
+        if (isUser) {
             label.setStyle("-fx-text-fill: white; -fx-font-size: 14px;");
         } else {
             label.setStyle("-fx-text-fill: #333; -fx-font-size: 14px;");
         }
-
-        VBox.setMargin(bubble, message.isUser()
+        VBox.setMargin(bubble, isUser
                 ? new Insets(0, 0, 10, 100)
                 : new Insets(0, 100, 10, 0)
         );
-
         return bubble;
     }
 
+    /**
+     * Прокручивает scrollPane к последнему сообщению.
+     * Выполняется через Platform.runLater, чтобы сработало после обновления layout.
+     */
     private void scrollToBottom() {
         Platform.runLater(() -> scrollPane.setVvalue(1.0));
     }
-
-    private String buildPromptFromHistory() {
-        StringBuilder prompt = new StringBuilder();
-
-        // 1. Системная инструкция + резюме (если есть)
-        prompt.append("<|im_start|>system\n");
-        prompt.append("Ты полезный ИИ-ассистент. Давай полные ответы на русском языке.\n");
-        if (!conversationSummary.isEmpty()) {
-            prompt.append("\nКОНТЕКСТ ПРЕДЫДУЩЕГО ДИАЛОГА (краткое резюме):\n");
-            prompt.append(conversationSummary);
-        }
-        prompt.append("<|im_end|>\n");
-
-        // 2. Только ПОСЛЕДНИЕ RECENT_WINDOW_SIZE сообщений из истории
-        int startIndex = Math.max(0, history.size() - RECENT_WINDOW_SIZE);
-        for (int i = startIndex; i < history.size(); i++) {
-            Message msg = history.get(i);
-            String role = msg.isUser() ? "user" : "assistant";
-            prompt.append("<|im_start|>").append(role).append("\n")
-                    .append(msg.content())
-                    .append("<|im_end|>\n");
-        }
-
-        // 3. Подсказка, что сейчас очередь ИИ
-        prompt.append("<|im_start|>assistant\n");
-        return prompt.toString();
-    }
-
-    /**
-     * Проверяет, нужно ли сжать старую часть истории в резюме.
-     * Запускается асинхронно, чтобы не блокировать UI.
-     */
-    private void checkAndSummarizeIfNeeded() {
-        // Срабатывает только если накопилось достаточно сообщений с прошлого раза
-        if (messagesSinceLastSummary >= SUMMARIZE_TRIGGER && !isSummarizing) {
-            isSummarizing = true;
-
-            // Берём для сжатия всё, кроме последних RECENT_WINDOW_SIZE сообщений
-            int safeWindow = Math.min(history.size(), RECENT_WINDOW_SIZE);
-            List<Message> toSummarize = new ArrayList<>(history.subList(0, history.size() - safeWindow));
-
-            String summarizePrompt = buildSummarizePrompt(toSummarize);
-
-            new Thread(() -> {
-                String summary = llmService.generateSync(summarizePrompt);
-                Platform.runLater(() -> {
-                    conversationSummary = summary;
-                    messagesSinceLastSummary = 0; // СБРАСЫВАЕМ счётчик, чтобы не зациклить
-                    isSummarizing = false;
-                    log.info("Резюме диалога обновлено");
-                });
-            }).start();
-        }
-    }
-
-    /**
-     * Строит промпт, который просит модель сжать диалог в короткое резюме.
-     */
-    private String buildSummarizePrompt(List<Message> oldMessages) {
-        StringBuilder prompt = new StringBuilder();
-        prompt.append("<|im_start|>system\n");
-        prompt.append("Ты — помощник, который сжимает диалог в короткое резюме. ");
-        prompt.append("Сохраняй ключевые факты: имя пользователя, его предпочтения, ");
-        prompt.append("обсуждаемые темы, важные решения. Пиши кратко, 3-5 предложений, на русском языке.");
-        prompt.append("<|im_end|>\n");
-
-        // Если уже есть старое резюме — добавляем его, чтобы модель учла
-        if (!conversationSummary.isEmpty()) {
-            prompt.append("Предыдущее резюме: ").append(conversationSummary).append("\n\n");
-        }
-
-        prompt.append("Новые сообщения диалога:\n");
-        for (Message msg : oldMessages) {
-            String role = msg.isUser() ? "Пользователь" : "Ассистент";
-            prompt.append(role).append(": ").append(msg.content()).append("\n");
-        }
-
-        prompt.append("\nОбнови резюме, добавив новую информацию:");
-        prompt.append("<|im_start|>assistant\n");
-        return prompt.toString();
-    }
-
-    public record Message(String content, boolean isUser) {}
 }
